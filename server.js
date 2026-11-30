@@ -45,7 +45,7 @@ const session = require('express-session');
 const MySQLStore = require('express-mysql-session')(session);
 const passport = require('passport');
 const { generatePieChartBase64, generateBarChartBase64, generateWeeklyChart, generateLocationAllocationChartBase64, generateLocationAllocationChartBase64NonStacked, generateBuildDeliveryChartBase64 } = require('./utils/generateCharts');
-const { setupOktaAuth } = require('./middleware/auth');
+const { setupOktaAuth, apiAuth } = require('./middleware/auth');
 const axios = require('axios');
 const app = express();
 
@@ -113,22 +113,8 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
-// Additional global CORS middleware to ensure all responses have permissive headers
-app.use((req, res, next) => {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', '*');
-  res.setHeader('Access-Control-Allow-Headers', '*');
-  res.setHeader('Access-Control-Expose-Headers', '*');
-  res.setHeader('Access-Control-Max-Age', '86400');
-
-  // Handle preflight requests
-  if (req.method === 'OPTIONS') {
-    res.status(200).end();
-    return;
-  }
-
-  next();
-});
+// Removed wildcard CORS override — corsMiddleware above is the only CORS handler.
+// Wildcard Access-Control-Allow-Origin was letting any origin bypass allowedOrigins.
 
 // Trust proxy (needed for rate limiting behind reverse proxy)
 app.set('trust proxy', 1);
@@ -343,6 +329,30 @@ setupOktaAuth();
 // Store database connection for profile routes
 app.set('db', db);
 global.db = db;
+
+// ============================================================================
+// GLOBAL API AUTHENTICATION
+// Protects all /api/ routes with JWT Bearer token verification.
+// Paths in PUBLIC_API_PATHS are explicitly excluded (login, callbacks, email links).
+// ============================================================================
+const PUBLIC_API_PATHS = [
+  '/api/profile/auth/okta',          // Okta login initiation
+  '/api/profile/auth/okta/callback', // Okta OIDC callback
+  '/api/profile/auth/logout',        // Logout
+  '/api/profile/auth/status',        // Auth status check (used by frontend on load)
+  '/api/waivers/approve-link',       // Email approval link (HMAC-signed, no login needed)
+  '/api/email/waiver/approve-link',
+  '/api/email/waiver/cancel-link',
+  '/api/image-proxy',                // Static image proxy — no sensitive data, browser <img> tags don't send auth
+  '/api/photo/',                     // Direct photo file access
+  '/api/drafts/',                    // Draft static files
+];
+
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/')) return next();
+  if (PUBLIC_API_PATHS.some(p => req.path.startsWith(p))) return next();
+  return apiAuth(req, res, next);
+});
 
 // ============================================================================
 // PERFORMANCE MONITORING MIDDLEWARE

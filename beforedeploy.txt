@@ -309,3 +309,225 @@ ADD COLUMN refdes VARCHAR(255) NULL AFTER no_of_per;
 ALTER TABLE waivers MODIFY COLUMN status ENUM('Draft','New','Pending Approval','Approved','Closed','Rejected','Cancelled');
 
 ALTER TABLE waivers ADD COLUMN parent_waiver_id VARCHAR(50) NULL;
+
+
+22/7
+ALTER TABLE waivers ADD COLUMN approved_at DATETIME NULL;
+ALTER TABLE waivers ADD COLUMN closed_at DATETIME NULL;
+
+
+8/4
+
+CREATE TABLE iqadb01.escape_records (
+  id                VARCHAR(20) PRIMARY KEY,
+  supplier          VARCHAR(255),
+  date_reported     DATE,
+  part_number       VARCHAR(255),
+  build_revision    VARCHAR(100),
+  phase             VARCHAR(100),
+  product_desc      VARCHAR(500),
+  serial_number     VARCHAR(255),
+  problem_statement TEXT,
+  failure_mode      VARCHAR(255),
+  qty_affected      INT DEFAULT 0,
+  root_cause        TEXT,
+  corrective_action TEXT,
+  issue_status      ENUM('Open','Closed','Cancelled') DEFAULT 'Open',
+  close_date        DATE NULL,
+  closure_tpt       INT GENERATED ALWAYS AS (
+    CASE WHEN close_date IS NOT NULL
+    THEN DATEDIFF(close_date, date_reported)
+    ELSE NULL END
+  ) STORED,
+  notes             TEXT,
+  submitted_by      VARCHAR(255),
+  created_at        DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at        DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+
+CREATE TABLE iqadb01.escape_options (
+  id          INT AUTO_INCREMENT PRIMARY KEY,
+  type        ENUM('supplier', 'phase', 'fail_mode') NOT NULL,
+  value       VARCHAR(255) NOT NULL,
+  created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_type_value (type, value)
+);
+
+
+INSERT INTO iqadb01.escape_options (`type`, `value`) VALUES
+('supplier','Sanmina'),('supplier','Flex'),('supplier','Pegatron'),
+('supplier','Wistron'),('supplier','MSI'),('supplier','Lenovo'),
+('phase','Alpha'),('phase','Beta'),('phase','Rev A'),
+('phase','EVT'),('phase','DVT'),('phase','PVT'),
+('fail_mode','Assembly Error'),('fail_mode','Not Seated'),
+('fail_mode','Lifted'),('fail_mode','Wrong Orientation'),
+('fail_mode','Missing Component'),('fail_mode','Solder Defect'),
+('fail_mode','Wrong Component'),('fail_mode','Mechanical Damage'),
+('fail_mode','ESD Damage'),('fail_mode','Contamination'),
+('fail_mode','Dimensional / Footprint'),('fail_mode','Label / Documentation'),
+('fail_mode','Electrical Short'),('fail_mode','Electrical Open'),
+('fail_mode','Other');
+
+
+8/19
+ALTER TABLE builds
+ADD COLUMN final_fpy_status VARCHAR(10) NULL DEFAULT NULL
+AFTER fpy_status;
+
+ALTER TABLE iqadb01.builds 
+CHANGE COLUMN final_fpy_status final_status VARCHAR(10) NULL DEFAULT NULL;
+
+
+CREATE TABLE iqadb01.gpu_builds (
+  id              INT AUTO_INCREMENT PRIMARY KEY,
+  gpu_sn          VARCHAR(100) NOT NULL UNIQUE,   -- unique identifier
+  cpu_sn          VARCHAR(100) UNIQUE,            -- unique identifier
+  
+  -- Page 1: GPU Information
+  project_name    VARCHAR(50),
+  po              VARCHAR(100),
+  gpu_pn          VARCHAR(100),
+  asic_pn         VARCHAR(100),
+  silicon_rev     VARCHAR(50),
+  board_rev       VARCHAR(50),
+  gpu_rev         VARCHAR(50),
+  model_name      VARCHAR(100),
+  cpu_power_rating        VARCHAR(10),
+  heatsink_manufacturer   VARCHAR(10),
+  
+  -- Page 2: Component/Rework
+  heatsink_pn     VARCHAR(100),
+  heatsink_sn     VARCHAR(100),
+  
+  -- Page 3: Testing
+  visual_inspection   VARCHAR(10),
+  boot_to_os          VARCHAR(5),
+  gpu_detected        VARCHAR(5),
+  f_audit_enablement  VARCHAR(5),
+  f_audit_value       VARCHAR(50),
+  agfhc_lvl3          VARCHAR(10),
+  rocc_rush_test      VARCHAR(10),
+  hbm_test            VARCHAR(10),
+  transfer_bench      VARCHAR(10),
+  
+  -- Page 4: Firmware
+  ifwi_version    VARCHAR(100),
+  rm_version      VARCHAR(100),
+  
+  created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+);
+
+CREATE TABLE iqadb01.gpu_build_photos (
+  id         INT AUTO_INCREMENT PRIMARY KEY,
+  gpu_sn     VARCHAR(100) NOT NULL,
+  field_name VARCHAR(50)  NOT NULL,
+  file_path  VARCHAR(500) NOT NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (gpu_sn) REFERENCES gpu_builds(gpu_sn) ON DELETE CASCADE
+);
+
+ALTER TABLE iqadb01.gpu_builds
+ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'In Progress'
+AFTER rm_version;
+
+ALTER TABLE waiver_material_rows
+ADD COLUMN new_qty VARCHAR(50) NULL AFTER new_part_description,
+ADD COLUMN new_refdes TEXT NULL AFTER new_qty;
+
+
+ALTER TABLE iqadb01.gpu_builds
+ADD COLUMN board_sn VARCHAR(100) NULL AFTER gpu_pn,
+ADD COLUMN board_manufacturer VARCHAR(100) NULL AFTER board_sn;
+
+
+ALTER TABLE iqadb01.gpu_builds
+ADD COLUMN visual_inspection_notes TEXT NULL AFTER visual_inspection,
+ADD COLUMN boot_to_os_notes TEXT NULL AFTER boot_to_os,
+ADD COLUMN gpu_detected_notes TEXT NULL AFTER gpu_detected,
+ADD COLUMN f_audit_enablement_notes TEXT NULL AFTER f_audit_enablement,
+ADD COLUMN agfhc_lvl3_notes TEXT NULL AFTER agfhc_lvl3,
+ADD COLUMN rocc_rush_test_notes TEXT NULL AFTER rocc_rush_test,
+ADD COLUMN hbm_test_notes TEXT NULL AFTER hbm_test,
+ADD COLUMN transfer_bench_notes TEXT NULL AFTER transfer_bench;
+
+
+ALTER TABLE iqadb01.gpu_builds
+ADD COLUMN build_engineer VARCHAR(150) NULL AFTER status;
+
+ALTER TABLE iqadb01.gpu_builds DROP COLUMN model_name;
+
+
+ALTER TABLE iqadb01.gpu_builds ADD COLUMN fpy_status VARCHAR(10) NULL AFTER rm_version;
+ALTER TABLE iqadb01.gpu_builds ADD COLUMN final_status VARCHAR(10) NULL AFTER fpy_status;
+
+
+ALTER TABLE iqadb01.gpu_build_photos
+  DROP FOREIGN KEY gpu_build_photos_ibfk_1,
+  ADD CONSTRAINT fk_gpu_build_photos_gpu_sn
+    FOREIGN KEY (gpu_sn) REFERENCES gpu_builds (gpu_sn)
+    ON DELETE CASCADE ON UPDATE CASCADE;
+
+
+    ALTER TABLE iqadb01.gpu_builds ADD COLUMN ifwi_build VARCHAR(100) NULL AFTER ifwi_version;
+
+    ALTER TABLE iqadb01.master_builds ADD COLUMN cpu_pin_photo VARCHAR(255) NULL;
+
+
+
+ALTER TABLE iqadb01.master_builds ADD COLUMN cpu_pin_photo_uploaded_at DATETIME NULL;
+
+ALTER TABLE iqadb01.gpu_builds CHANGE COLUMN build_reference server_reference VARCHAR(100) NULL;
+
+
+ALTER TABLE rma MODIFY COLUMN pass_fail ENUM('Pass', 'Fail', 'RMA Pass', 'RMA Fail') NULL;
+
+
+
+ALTER TABLE iqadb01.builds 
+  ADD COLUMN amc_sn VARCHAR(100) NULL AFTER bmc_version,
+  ADD COLUMN pldm_version VARCHAR(100) NULL,
+  ADD COLUMN anc_test_status VARCHAR(20) NULL,
+  ADD COLUMN anc_test_notes TEXT NULL;
+  ADD COLUMN cpld_version VARCHAR(100) NULL;
+
+
+
+  ALTER TABLE iqadb01.master_builds ADD COLUMN cpu_pin_photo TEXT NULL;
+
+  ALTER TABLE iqadb01.gpu_builds
+  ADD COLUMN eam_pn VARCHAR(100) NULL AFTER project_name,
+  ADD COLUMN eam_sn VARCHAR(100) NULL AFTER eam_pn,
+  ADD COLUMN pcba_sn VARCHAR(100) NULL AFTER eam_sn;
+
+
+  ALTER TABLE iqadb01.gpu_builds MODIFY COLUMN gpu_sn VARCHAR(100) NULL;
+
+  ALTER TABLE iqadb_prod.build_photos 
+MODIFY COLUMN photo_type ENUM('visual_inspection', 'boot', 'dimms_detected', 'lom_working', 'anc_test');
+
+
+ALTER TABLE iqadb01.rework_photos 
+MODIFY COLUMN photo_type ENUM('visual_inspection', 'boot', 'dimms_detected', 'lom_working', 'anc_test');
+
+ALTER TABLE iqadb01.gpu_builds ADD COLUMN anc_test VARCHAR(10) NULL;
+ALTER TABLE iqadb01.gpu_builds ADD COLUMN anc_test_notes TEXT NULL;
+
+ALTER TABLE iqadb01.builds ADD COLUMN benic_mac_qty INT NULL;
+CREATE TABLE iqadb01.benic_mac_addresses (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  chassis_sn VARCHAR(100) NOT NULL,
+  benic_mac VARCHAR(50) NOT NULL,
+  INDEX idx_chassis_sn (chassis_sn)
+);
+
+ALTER TABLE iqadb01.builds DROP COLUMN anc_test_status;
+ALTER TABLE iqadb01.builds DROP COLUMN anc_test_notes;
+
+
+ALTER TABLE iqadb01.gpu_builds MODIFY COLUMN gpu_sn VARCHAR(100) NULL;
+
+ALTER TABLE iqadb01.gpu_build_photos DROP FOREIGN KEY fk_gpu_build_photos_gpu_sn;
+
+ALTER TABLE iqadb01.gpu_build_photos RENAME COLUMN gpu_sn TO sn;

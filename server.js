@@ -1048,6 +1048,80 @@ app.post('/api/match-bmc-mac', async (req, res) => {
   }
 });
 
+// POST /api/redfish-sn — Fetch serial number from BMC Redfish API (MB or AMC)
+app.post('/api/redfish-sn', async (req, res) => {
+  const { bmcName, type } = req.body;
+  if (!bmcName || !type) return res.status(400).json({ error: 'bmcName and type are required' });
+  try {
+    const response = await axios.get(
+      `https://${bmcName}/redfish/v1/Chassis/${type}`,
+      { auth: { username: 'scmadmin', password: 'As[muser' }, timeout: 10000 }
+    );
+    const serialNumber = response.data?.SerialNumber;
+    if (!serialNumber) return res.status(404).json({ error: 'SerialNumber not found in response' });
+    res.json({ serialNumber });
+  } catch (err) {
+    console.error('Redfish SN fetch failed:', bmcName, type, err.message);
+    res.status(500).json({ error: 'Failed to fetch serial number', message: err.message });
+  }
+});
+
+// POST /api/scan-dimms — SSH into OS and run dmidecode to get DIMM serial numbers
+app.post('/api/scan-dimms', async (req, res) => {
+  const { ipAddress } = req.body;
+  if (!ipAddress) return res.status(400).json({ error: 'ipAddress is required' });
+
+  const { Client } = require('ssh2');
+  const conn = new Client();
+  try {
+    const result = await new Promise((resolve, reject) => {
+      conn.on('ready', () => {
+        const awkScript = `awk -F': ' '/^Handle/ {bank=""; sn=""; size=""} /^[ \\t]+Bank Locator:/ {bank=$2} /^[ \\t]+Size:/ {size=$2} /^[ \\t]+Serial Number:/ {sn=$2} /^$/ && bank ~ /CHANNEL [A-P]$/ { ch = substr(bank, length(bank), 1); printf "Ch %s: %s\\n", ch, (size ~ /No Module/ ? "" : sn) }'`;
+        const cmd = `echo 'amd123' | sudo -S dmidecode -t 17 2>/dev/null | ${awkScript}`;
+        conn.exec(cmd, (err, stream) => {
+          if (err) { conn.end(); return reject(err); }
+          let output = '';
+          stream.on('data', chunk => { output += chunk.toString(); });
+          stream.stderr.on('data', () => {});
+          stream.on('close', () => {
+            conn.end();
+            const dimmSNs = [];
+            for (const line of output.trim().split('\n')) {
+              const m = line.match(/^Ch [A-P]:\s*(.+)$/);
+              if (m && m[1].trim()) dimmSNs.push(m[1].trim());
+            }
+            resolve({ dimmSNs, dimmQty: dimmSNs.length });
+          });
+        });
+      });
+      conn.on('error', reject);
+      conn.connect({ host: ipAddress, username: 'amd', password: 'amd123', readyTimeout: 10000, hostVerifier: () => true });
+    });
+    res.json(result);
+  } catch (err) {
+    console.error('DIMM scan failed:', ipAddress, err.message);
+    res.status(500).json({ error: 'Failed to scan DIMMs', message: err.message });
+  }
+});
+
+// POST /api/redfish-firmware — Fetch firmware version from BMC Redfish API
+app.post('/api/redfish-firmware', async (req, res) => {
+  const { bmcName, component } = req.body;
+  if (!bmcName || !component) return res.status(400).json({ error: 'bmcName and component are required' });
+  try {
+    const response = await axios.get(
+      `https://${bmcName}/redfish/v1/UpdateService/FirmwareInventory/${component}`,
+      { auth: { username: 'scmadmin', password: 'As[muser' }, timeout: 10000 }
+    );
+    const version = response.data?.Version;
+    if (!version) return res.status(404).json({ error: 'Version not found in response' });
+    res.json({ version });
+  } catch (err) {
+    console.error('Redfish firmware fetch failed:', bmcName, component, err.message);
+    res.status(500).json({ error: 'Failed to fetch firmware version', message: err.message });
+  }
+});
+
 // POST /api/match-ethernet-mac — SSH into OS as amd@{ip}, run `ip a`, return eth0 MAC
 app.post('/api/match-ethernet-mac', async (req, res) => {
   const { ipAddress } = req.body;
@@ -4706,13 +4780,13 @@ app.post('/api/builds', async (req, res) => {
         chassis_sn, location, build_engineer, is_custom_config, project_name, system_pn, 
         platform_type, manufacturer, chassis_type, bmc_name, bmc_mac, amc_sn, mb_sn,
         ethernet_mac, cpu_socket, cpu_vendor, jira_ticket_no, po, cpu_program_name,
-        cpu_p0_sn, cpu_p0_socket_date_code, cpu_p1_sn, cpu_p1_socket_date_code, m2_pn, m2_sn, dimm_pn, dimm_qty, benic_mac_qty,
+        cpu_p0_sn, cpu_p0_socket_date_code, cpu_p1_sn, cpu_p1_socket_date_code, m2_pn, m2_sn, dimm_pn, e1s_qty, dimm_qty, benic_mac_qty,
         visual_inspection_status, visual_inspection_notes, boot_status, boot_notes,
         dimms_detected_status, dimms_detected_notes, lom_working_status, lom_working_notes,
         fpy_status, final_status, problem_description, can_continue, status, bios_version,
         scm_fpga_version, hpm_fpga_version, bmc_version,
         pldm_version, cpld_version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
         location = VALUES(location),
         build_engineer = VALUES(build_engineer),
@@ -4738,6 +4812,7 @@ app.post('/api/builds', async (req, res) => {
         m2_pn = VALUES(m2_pn),
         m2_sn = VALUES(m2_sn),
         dimm_pn = VALUES(dimm_pn),
+        e1s_qty = VALUES(e1s_qty),
         dimm_qty = VALUES(dimm_qty),
         visual_inspection_status = VALUES(visual_inspection_status),
         visual_inspection_notes = VALUES(visual_inspection_notes),
@@ -4791,6 +4866,7 @@ app.post('/api/builds', async (req, res) => {
       systemInfo.m2PN || null,                       // 22. m2_pn
       systemInfo.m2SN || null,                       // 21. m2_sn
       systemInfo.dimmPN || null,                     // 22. dimm_pn
+      systemInfo.e1sQty || null,                     // e1s_qty
       systemInfo.dimmQty || null,                    // 23. dimm_qty
       systemInfo.benicMacQty || null,                // 24. benic_mac_qty
       systemInfo.visualInspection || null,           // 25. visual_inspection_status
@@ -5174,9 +5250,9 @@ app.get('/api/waivers/next-id', async (req, res) => {
     const prefix = `WV${year}`;
     // Fetch all -A waivers from both waivers and waiver_drafts tables
     const [rows] = await db.promise().query(
-      `SELECT waiver_id FROM waivers WHERE waiver_id LIKE ?
+      `SELECT waiver_id FROM waivers WHERE waiver_id LIKE ? AND waiver_id != 'WV261000-A'
        UNION
-       SELECT waiver_id FROM waiver_drafts WHERE waiver_id LIKE ?`,
+       SELECT waiver_id FROM waiver_drafts WHERE waiver_id LIKE ? AND waiver_id != 'WV261000-A'`,
       [`${prefix}%-A`, `${prefix}%-A`]
     );
     let maxNum = 46; // next will be 47 as default start

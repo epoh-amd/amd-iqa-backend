@@ -1048,28 +1048,44 @@ app.post('/api/match-bmc-mac', async (req, res) => {
   }
 });
 
+const REDFISH_OFFLINE_MSG = 'System is offline / not reachable';
+const REDFISH_CREDENTIALS = [
+  { username: 'scmadmin', password: 'As[muser' },
+  { username: 'root', password: '0penBmc' }
+];
+
+// Try each credential in order; returns response data, or null if none worked
+async function redfishGet(bmcName, path) {
+  const httpsAgent = new (require('https').Agent)({ rejectUnauthorized: false });
+  for (const auth of REDFISH_CREDENTIALS) {
+    try {
+      const response = await axios.get(`https://${bmcName}${path}`, { auth, timeout: 10000, httpsAgent });
+      return response.data;
+    } catch (err) {
+      console.error(`Redfish ${path} failed on ${bmcName} as ${auth.username}:`, err.message);
+    }
+  }
+  return null;
+}
+
 // POST /api/redfish-sn — Fetch serial number from BMC Redfish API (MB or AMC)
 app.post('/api/redfish-sn', async (req, res) => {
   const { bmcName, type } = req.body;
   if (!bmcName || !type) return res.status(400).json({ error: 'bmcName and type are required' });
-  try {
-    const response = await axios.get(
-      `https://${bmcName}/redfish/v1/Chassis/${type}`,
-      { auth: { username: 'scmadmin', password: 'As[muser' }, timeout: 10000 }
-    );
-    const serialNumber = response.data?.SerialNumber;
-    if (!serialNumber) return res.status(404).json({ error: 'SerialNumber not found in response' });
-    res.json({ serialNumber });
-  } catch (err) {
-    console.error('Redfish SN fetch failed:', bmcName, type, err.message);
-    res.status(500).json({ error: 'Failed to fetch serial number', message: err.message });
-  }
+  const data = await redfishGet(bmcName, `/redfish/v1/Chassis/${type}`);
+  const serialNumber = data?.SerialNumber;
+  if (!serialNumber) return res.status(502).json({ error: REDFISH_OFFLINE_MSG, message: REDFISH_OFFLINE_MSG });
+  res.json({ serialNumber });
 });
 
 // POST /api/scan-dimms — SSH into OS and run dmidecode to get DIMM serial numbers
 app.post('/api/scan-dimms', async (req, res) => {
-  const { ipAddress } = req.body;
-  if (!ipAddress) return res.status(400).json({ error: 'ipAddress is required' });
+  const { ipAddress, bmcName } = req.body;
+  // const bmcName = 'mocha-f26e-os'; // TEMP: hardcoded for testing (also remove bmcName from the destructure above when enabling)
+  // MI430x: ssh root@<build reference>; other projects: amd@<ip>
+  const host = bmcName ? bmcName.replace(/:/g, '').trim() : (ipAddress || '').trim();
+  const sshUser = bmcName ? 'root' : 'amd';
+  if (!host) return res.status(400).json({ error: 'bmcName or ipAddress is required' });
 
   const { Client } = require('ssh2');
   const conn = new Client();
@@ -1095,11 +1111,11 @@ app.post('/api/scan-dimms', async (req, res) => {
         });
       });
       conn.on('error', reject);
-      conn.connect({ host: ipAddress, username: 'amd', password: 'amd123', readyTimeout: 10000, hostVerifier: () => true });
+      conn.connect({ host, username: sshUser, password: 'amd123', readyTimeout: 10000, hostVerifier: () => true });
     });
     res.json(result);
   } catch (err) {
-    console.error('DIMM scan failed:', ipAddress, err.message);
+    console.error('DIMM scan failed:', host, err.message);
     res.status(500).json({ error: 'Failed to scan DIMMs', message: err.message });
   }
 });
@@ -1108,18 +1124,10 @@ app.post('/api/scan-dimms', async (req, res) => {
 app.post('/api/redfish-firmware', async (req, res) => {
   const { bmcName, component } = req.body;
   if (!bmcName || !component) return res.status(400).json({ error: 'bmcName and component are required' });
-  try {
-    const response = await axios.get(
-      `https://${bmcName}/redfish/v1/UpdateService/FirmwareInventory/${component}`,
-      { auth: { username: 'scmadmin', password: 'As[muser' }, timeout: 10000 }
-    );
-    const version = response.data?.Version;
-    if (!version) return res.status(404).json({ error: 'Version not found in response' });
-    res.json({ version });
-  } catch (err) {
-    console.error('Redfish firmware fetch failed:', bmcName, component, err.message);
-    res.status(500).json({ error: 'Failed to fetch firmware version', message: err.message });
-  }
+  const data = await redfishGet(bmcName, `/redfish/v1/UpdateService/FirmwareInventory/${component}`);
+  const version = data?.Version;
+  if (!version) return res.status(502).json({ error: REDFISH_OFFLINE_MSG, message: REDFISH_OFFLINE_MSG });
+  res.json({ version });
 });
 
 // POST /api/match-ethernet-mac — SSH into OS as amd@{ip}, run `ip a`, return eth0 MAC

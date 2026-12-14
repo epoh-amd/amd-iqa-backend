@@ -14,6 +14,7 @@ const passport = require('passport');
 const { body, validationResult } = require('express-validator');
 const { executeQueryCallback } = require('../utils/database');
 const { exec } = require('child_process');
+const nodemailer = require('nodemailer');
 const {
   ensureAuthenticated,
   requirePermission,
@@ -201,6 +202,30 @@ const createOrUpdateUser = async (user) => {
         finalRole = existingUser[0].role; // Keep whatever role they have in DB (could be null)
       }
 
+      // Pre-registered via the login-page access request: first real login, so fill in profile details
+      if (existingUser[0].status === 'pending') {
+        const profile = { ...userData };
+        try {
+          const adData = await searchADForUserByEmail(user.email);
+          if (adData) {
+            ['employee_number', 'cost_center_number', 'department', 'location'].forEach(k => {
+              if (adData[k]) profile[k] = adData[k];
+            });
+            if (adData.first_name && !profile.first_name) profile.first_name = adData.first_name;
+            if (adData.last_name && !profile.last_name) profile.last_name = adData.last_name;
+          }
+        } catch (adError) {
+          console.log(`AD extraction failed for pending user ${user.email}:`, adError.message);
+        }
+        await executeQuery(
+          `UPDATE users SET full_name = COALESCE(?, full_name), first_name = COALESCE(?, first_name),
+           last_name = COALESCE(?, last_name), department = ?, location = ?,
+           employee_number = ?, cost_center_number = ? WHERE email = ?`,
+          [profile.full_name, profile.first_name, profile.last_name, profile.department, profile.location,
+           profile.employee_number, profile.cost_center_number, existingUser[0].email]
+        );
+      }
+
       // For existing users, ONLY update Okta-related fields and login tracking
       // PRESERVE all user-entered database fields (location, cost_center, etc.)
       await executeQuery(
@@ -325,6 +350,8 @@ const getUserWithPermissions = async (email) => {
       actualCategory = 'cat1';
     } else if (user.role === 'customer') {
       actualCategory = 'customer';
+    } else if (user.role === 'waiver') {
+      actualCategory = 'waiver';
     } else {
       // NULL or any other value = unassigned
       actualCategory = 'unassigned';
@@ -383,6 +410,8 @@ const getAllUsers = async () => {
         actualCategory = 'cat1';
       } else if (user.role === 'customer') {
         actualCategory = 'customer';
+      } else if (user.role === 'waiver') {
+        actualCategory = 'waiver';
       } else {
         // NULL or any other value = unassigned
         actualCategory = 'unassigned';
@@ -414,6 +443,37 @@ const getAllUsers = async () => {
   }
 };
 
+const CATEGORY_LABELS = {
+  cat1: 'Category 1',
+  cat2: 'Category 2',
+  cat3: 'Category 3',
+  cat4: 'Category 4 (System Admin)',
+  customer: 'Customer',
+  waiver: 'Waiver'
+};
+
+const sendAccessGrantedEmail = async (email, category) => {
+  const appUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+  const label = CATEGORY_LABELS[category] || category;
+  await nodemailer.createTransport({
+    host: 'atlmail10.amd.com',
+    port: 25,
+    secure: false,
+    ignoreTLS: true,
+    tls: { rejectUnauthorized: false }
+  }).sendMail({
+    from: 'noreply@amd.com',
+    to: email,
+    subject: 'PDQ Dashboard - Access Granted',
+    html: `
+      <p>Hello,</p>
+      <p>Your access to the PDQ Dashboard has been approved.</p>
+      <p><b>Access level:</b> ${label}</p>
+      <p>You can sign in here: <a href="${appUrl}">${appUrl}</a></p>
+      <p>Regards,<br>PDQ Dashboard</p>`
+  });
+};
+
 // Helper function to map category to database role
 const categoryToRole = (category) => {
   switch (category) {
@@ -422,6 +482,7 @@ const categoryToRole = (category) => {
     case 'cat2': return 'user';
     case 'cat1': return 'viewer';
     case 'customer': return 'customer';
+    case 'waiver': return 'waiver';
     case 'unassigned': return null;
     default: return null; // Unassigned users get no role
   }
@@ -440,6 +501,8 @@ const getCategoryPermissions = (category) => {
       return ['dashboard', 'search', 'clf', 'start_build', 'continue_build', 'allocation', 'user_management'];
     case 'customer':
       return ['customer_portal'];
+    case 'waiver':
+      return ['waiver_form'];
     default:
       return []; // Unassigned users get no permissions
   }
@@ -1210,6 +1273,12 @@ router.get('/admin/roles', apiAuth, requireRole(['cat4']), async (req, res) => {
         permissions: ['customer_portal']
       },
       {
+        id: 'waiver',
+        name: 'Waiver',
+        description: 'Waiver Form access only',
+        permissions: ['waiver_form']
+      },
+      {
         id: 'unassigned',
         name: 'Unassigned',
         description: 'No access - awaiting role assignment',
@@ -1307,7 +1376,7 @@ router.put('/admin/users/:userId/role', apiAuth, requireRole(['cat4']), async (r
     }
 
     // Validate category
-    const validCategories = ['cat1', 'cat2', 'cat3', 'cat4', 'customer', 'unassigned'];
+    const validCategories = ['cat1', 'cat2', 'cat3', 'cat4', 'customer', 'waiver', 'unassigned'];
     if (!validCategories.includes(role)) {
       return res.status(400).json({ error: 'Invalid category' });
     }
@@ -1315,31 +1384,42 @@ router.put('/admin/users/:userId/role', apiAuth, requireRole(['cat4']), async (r
     // Convert category to database role
     const dbRole = categoryToRole(role);
 
-    // Get user email first for cache invalidation
-    const userInfo = await executeQuery('SELECT email FROM users WHERE user_id = ?', [userId]);
+    // Get user email (and previous role, to detect unassigned -> category)
+    const userInfo = await executeQuery('SELECT email, role FROM users WHERE user_id = ?', [userId]);
     if (userInfo.length === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
 
     // Update user in database (userId is numeric ID)
     const result = await executeQuery(
-      'UPDATE users SET role = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND status = "active"',
+      // 'pending' = pre-registered from the login-page access request, not signed in yet
+      'UPDATE users SET role = ?, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND status IN ("active", "pending")',
       [dbRole, userId]
     );
 
-    
+
     if (result.affectedRows === 0) {
       return res.status(404).json({ error: 'User not found' });
     }
 
     // Get updated user with permissions (by numeric user_id)
-    const userRows = await executeQuery('SELECT email FROM users WHERE user_id = ?', [userId]);
+    const userRows = await executeQuery('SELECT email, full_name, status, updated_at FROM users WHERE user_id = ?', [userId]);
     if (!userRows || userRows.length === 0) {
       return res.status(404).json({ error: 'User not found after update' });
     }
-    const updatedUser = await getUserWithPermissions(userRows[0].email);
+    // getUserWithPermissions only returns active users, so build the reply directly for pending ones
+    const updatedUser = userRows[0].status === 'pending'
+      ? { ...userRows[0], category: role, permissions: getCategoryPermissions(role) }
+      : await getUserWithPermissions(userRows[0].email);
     if (!updatedUser) {
       return res.status(404).json({ error: 'User not found after update' });
+    }
+
+    // Unassigned -> category: tell the user their access was granted (don't fail the update if mail fails)
+    if (!userInfo[0].role && role !== 'unassigned') {
+      sendAccessGrantedEmail(userInfo[0].email, role).catch(err =>
+        console.error('Access granted email failed for', userInfo[0].email, err.message)
+      );
     }
 
     console.log(`✅ Admin ${req.user.email} assigned category ${role} to user ${userId}`);

@@ -232,6 +232,8 @@ const setupOktaAuth = () => {
           return ['dashboard', 'search', 'clf', 'start_build', 'continue_build', 'allocation', 'user_management'];
         case 'customer':
           return ['customer_portal'];
+        case 'waiver':
+          return ['waiver_form'];
         default:
           return []; // Unassigned users get no permissions
       }
@@ -431,6 +433,8 @@ const getCategoryPermissions = (category) => {
       return ['dashboard', 'search', 'clf', 'start_build', 'continue_build', 'allocation', 'user_management'];
     case 'customer':
       return ['customer_portal'];
+    case 'waiver':
+      return ['waiver_form'];
     default:
       return []; // Unassigned users get no permissions
   }

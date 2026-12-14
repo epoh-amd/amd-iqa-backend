@@ -343,6 +343,7 @@ const PUBLIC_API_PATHS = [
   '/api/waivers/approve-link',       // Email approval link (HMAC-signed, no login needed)
   '/api/email/waiver/approve-link',
   '/api/email/waiver/cancel-link',
+  '/api/email/access-request',       // Login page access request form (rate-limited, @amd.com only)
   '/api/image-proxy',                // Static image proxy — no sensitive data, browser <img> tags don't send auth
   '/api/photo/',                     // Direct photo file access
   '/api/drafts/',                    // Draft static files

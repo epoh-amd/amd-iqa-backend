@@ -2008,4 +2008,72 @@ router.post('/build-fail-notify', async (req, res) => {
   }
 });
 
+// POST /api/email/access-request — public (login page), emails the request to support
+const ACCESS_REQUEST_TO = 'ErnQi.Poh@amd.com';
+const accessRequestHits = new Map(); // ip -> [timestamps]
+const escapeHtml = (s) => String(s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+router.post('/access-request', async (req, res) => {
+  const email = String(req.body?.email || '').trim();
+  const reason = String(req.body?.reason || '').trim();
+
+  if (!/^[a-z0-9._%+-]+@amd\.com$/i.test(email) || email.length > 254) {
+    return res.status(400).json({ error: 'Please enter a valid @amd.com email address.' });
+  }
+  if (!reason || reason.length > 1000) {
+    return res.status(400).json({ error: 'Please enter a reason (max 1000 characters).' });
+  }
+
+  // Public endpoint: cap at 5 requests per IP per hour to limit spam
+  const now = Date.now();
+  const recent = (accessRequestHits.get(req.ip) || []).filter(t => now - t < 60 * 60 * 1000);
+  if (recent.length >= 5) {
+    return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+  }
+  recent.push(now);
+  accessRequestHits.set(req.ip, recent);
+
+  // Show the requester in User Management as unassigned (status 'pending' until their first Okta login)
+  try {
+    const { getGlobalPool } = require('../utils/database');
+    const pool = getGlobalPool().promise();
+    const [existing] = await pool.query('SELECT user_id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1', [email]);
+    if (!existing.length) {
+      // Name columns are NOT NULL in the users table, so store blanks; Okta fills them on first login
+      await pool.query(
+        `INSERT INTO users (email, full_name, first_name, last_name, role, status, login_count)
+         VALUES (?, '', '', '', NULL, 'pending', 0)`,
+        [email]
+      );
+    }
+  } catch (dbErr) {
+    // Don't block the request email if the user row can't be created
+    console.error('Access request: failed to create pending user for', email, dbErr.message);
+  }
+
+  try {
+    await createTransporter().sendMail({
+      from: 'noreply@amd.com',
+      to: ACCESS_REQUEST_TO,
+      cc: email,
+      replyTo: email,
+      subject: `PDQD Access Request - ${email}`,
+      html: `
+        <p>A new access request was submitted from the PDQ Dashboard login page.</p>
+        <table cellpadding="6" style="border-collapse:collapse;font-family:sans-serif">
+          <tr><td><b>Email</b></td><td>${escapeHtml(email)}</td></tr>
+          <tr><td><b>Reason</b></td><td>${escapeHtml(reason).replace(/\n/g, '<br>')}</td></tr>
+          <tr><td><b>Submitted</b></td><td>${new Date().toLocaleString()}</td></tr>
+        </table>
+        <p>Reply to this email to contact the requester.</p>`
+    });
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Access request email failed:', err.message);
+    res.status(500).json({ error: 'Failed to submit request. Please email ' + ACCESS_REQUEST_TO + ' instead.' });
+  }
+});
+
 module.exports = router;

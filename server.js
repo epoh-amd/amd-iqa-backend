@@ -952,6 +952,35 @@ app.get('/api/projects', async (req, res) => {
 
 const SftpClient = require('ssh2-sftp-client');
 
+// E1.S modules (MI430x): one row per module (PN + SN), ordered by insertion.
+// CREATE TABLE e1s_modules (id INT AUTO_INCREMENT PRIMARY KEY, chassis_sn VARCHAR(100) NOT NULL, e1s_pn VARCHAR(100) NULL, e1s_sn VARCHAR(100) NULL, INDEX idx_e1s_chassis_sn (chassis_sn));
+// COLLATE: e1s_modules is utf8mb4_0900_ai_ci, builds is utf8mb4_general_ci
+const E1S_MODULES_SUBQUERY = `(SELECT GROUP_CONCAT(CONCAT(IFNULL(e.e1s_pn, ''), '|', IFNULL(e.e1s_sn, '')) ORDER BY e.id SEPARATOR ',') FROM e1s_modules e WHERE e.chassis_sn COLLATE utf8mb4_general_ci = b.chassis_sn) AS e1s_modules_raw`;
+
+function parseE1sModules(build) {
+  build.e1sModules = build.e1s_modules_raw
+    ? build.e1s_modules_raw.split(',').map(pair => {
+        const [pn, sn] = pair.split('|');
+        return { pn: pn || '', sn: sn || '' };
+      })
+    : [];
+  delete build.e1s_modules_raw;
+}
+
+function normalizeE1sModules(modules) {
+  return (Array.isArray(modules) ? modules : [])
+    .map(m => ({ pn: (m?.pn || '').trim(), sn: (m?.sn || '').trim() }))
+    .filter(m => m.pn || m.sn);
+}
+
+async function replaceE1sModules(connection, chassisSN, modules) {
+  await connection.execute('DELETE FROM e1s_modules WHERE chassis_sn = ?', [chassisSN]);
+  const rows = normalizeE1sModules(modules).map(m => [chassisSN, m.pn || null, m.sn || null]);
+  if (rows.length > 0) {
+    await connection.query('INSERT INTO e1s_modules (chassis_sn, e1s_pn, e1s_sn) VALUES ?', [rows]);
+  }
+}
+
 app.get('/api/log-file-exists/:bmcName', (req, res) => {
   const { bmcName } = req.params;
   const fileName = `${bmcName}-os-system-checks.log`;
@@ -2670,6 +2699,7 @@ SELECT
     b.cpu_program_name,
     b.m2_pn,
     b.m2_sn,
+    ${E1S_MODULES_SUBQUERY},
     b.dimm_pn,
     b.dimm_qty,
     b.benic_mac_qty,
@@ -2694,6 +2724,8 @@ SELECT
     b.cpld_version,
     b.amc_sn,
     b.pldm_version,
+    b.lbb_cpld_version,
+    b.rbb_cpld_version,
     b.problem_description,
     b.bmc_mac,
     b.po,
@@ -2747,6 +2779,7 @@ ORDER BY b.updated_at DESC;
       build.benicMacs = build.benic_macs ? build.benic_macs.split(',') : [];
       delete build.benic_macs;
 
+      parseE1sModules(build);
       // Add Build Engineer and CPU Vendor to top-level for frontend compatibility
       // Map Build Engineer from all possible sources
       build.buildEngineer = build.build_engineer || build.buildEngineer || build.build_engineer_from_build || '';
@@ -3031,6 +3064,7 @@ app.get('/api/builds/:chassisSN/complete', (req, res) => {
     b.cpu_program_name,
     b.m2_pn,
     b.m2_sn,
+    ${E1S_MODULES_SUBQUERY},
     b.dimm_pn,
     b.dimm_qty,
     b.visual_inspection_status,
@@ -3054,6 +3088,8 @@ app.get('/api/builds/:chassisSN/complete', (req, res) => {
     b.cpld_version,
     b.amc_sn,
     b.pldm_version,
+    b.lbb_cpld_version,
+    b.rbb_cpld_version,
     b.problem_description,
     b.bmc_mac,
     b.po,
@@ -3098,6 +3134,7 @@ GROUP BY b.chassis_sn;
     build.benicMacs = build.benic_macs ? build.benic_macs.split(',') : [];
     delete build.benic_macs;
 
+    parseE1sModules(build);
     // Get failures
     const failureQuery = `
       SELECT failure_mode, failure_category 
@@ -3216,6 +3253,8 @@ app.get('/api/builds/:chassisSN/complete/export', (req, res) => {
     b.cpld_version,
     b.amc_sn,
     b.pldm_version,
+    b.lbb_cpld_version,
+    b.rbb_cpld_version,
     b.problem_description,
     b.bmc_mac,
     b.po,
@@ -3574,6 +3613,7 @@ app.post('/api/builds/search-for-edit', (req, res) => {
     b.cpu_program_name,
     b.m2_pn,
     b.m2_sn,
+    ${E1S_MODULES_SUBQUERY},
     b.dimm_pn,
     b.dimm_qty,
     b.visual_inspection_status,
@@ -3597,6 +3637,8 @@ app.post('/api/builds/search-for-edit', (req, res) => {
     b.cpld_version,
     b.amc_sn,
     b.pldm_version,
+    b.lbb_cpld_version,
+    b.rbb_cpld_version,
     b.problem_description,
     b.bmc_mac,
     b.benic_mac_qty,
@@ -3636,6 +3678,7 @@ ORDER BY b.updated_at DESC;
       delete build.dimm_sns;
       build.benicMacs = build.benic_macs ? build.benic_macs.split(',') : [];
       delete build.benic_macs;
+      parseE1sModules(build);
     });
 
     res.json(results);
@@ -3723,6 +3766,8 @@ app.post('/api/builds/search-for-edit-rma', (req, res) => {
     b.cpld_version,
     b.amc_sn,
     b.pldm_version,
+    b.lbb_cpld_version,
+    b.rbb_cpld_version,
     b.problem_description,
     b.bmc_mac,
 
@@ -3945,6 +3990,14 @@ app.put('/api/builds/:chassisSN/edit', async (req, res) => {
       buildUpdateFields.push('cpld_version = ?');
       buildUpdateValues.push(updateData.cpldVersion);
     }
+    if (updateData.lbbCpldVersion !== undefined) {
+      buildUpdateFields.push('lbb_cpld_version = ?');
+      buildUpdateValues.push(updateData.lbbCpldVersion);
+    }
+    if (updateData.rbbCpldVersion !== undefined) {
+      buildUpdateFields.push('rbb_cpld_version = ?');
+      buildUpdateValues.push(updateData.rbbCpldVersion);
+    }
 
     // Quality Details (editable) — writes to final_status; fpy_status is initial save only
     if (updateData.fpyStatus !== undefined) {
@@ -3989,6 +4042,13 @@ app.put('/api/builds/:chassisSN/edit', async (req, res) => {
           await connection.query('INSERT INTO dimm_serial_numbers (chassis_sn, dimm_sn) VALUES ?', [dimmInsertValues]);
         }
       }
+    }
+
+    // 2a. Update E1.S modules (MI430x)
+    if (Array.isArray(updateData.e1sModules)) {
+      await replaceE1sModules(connection, chassisSN, updateData.e1sModules);
+      const e1sList = normalizeE1sModules(updateData.e1sModules);
+      await connection.execute('UPDATE builds SET m2_pn = ?, m2_sn = ?, e1s_qty = ? WHERE chassis_sn = ?', [e1sList[0]?.pn || null, e1sList[0]?.sn || null, e1sList.length || null, chassisSN]);
     }
 
     // 2b. Update BENIC MAC Addresses
@@ -4924,6 +4984,11 @@ app.post('/api/builds', async (req, res) => {
       }
     }
 
+    // Handle E1.S modules (MI430x: one PN/SN set per E1.S quantity)
+    if (Array.isArray(systemInfo.e1sModules)) {
+      await replaceE1sModules(connection, systemInfo.chassisSN, systemInfo.e1sModules);
+    }
+
     // Handle BENIC MAC addresses
     // SQL to run manually: ALTER TABLE builds ADD COLUMN benic_mac_qty INT NULL;
     // CREATE TABLE benic_mac_addresses (id INT AUTO_INCREMENT PRIMARY KEY, chassis_sn VARCHAR(100) NOT NULL, benic_mac VARCHAR(50) NOT NULL, INDEX idx_chassis_sn (chassis_sn));
@@ -5780,7 +5845,14 @@ app.get('/api/builds/:chassisSN', (req, res) => {
             photos: photoResults
           };
 
-          res.json(response);
+          db.query('SELECT e1s_pn, e1s_sn FROM e1s_modules WHERE chassis_sn = ? ORDER BY id', [chassisSN], (e1sErr, e1sResults) => {
+            if (e1sErr) {
+              console.error('Error fetching E1.S modules:', e1sErr);
+              return res.status(500).json({ error: 'Database error' });
+            }
+            response.e1sModules = e1sResults.map(r => ({ pn: r.e1s_pn || '', sn: r.e1s_sn || '' }));
+            res.json(response);
+          });
         });
       });
     });
@@ -6102,6 +6174,7 @@ app.get('/api/builds/:chassisSN/complete', (req, res) => {
   // Get complete build details including quality data
   const buildQuery = `
     SELECT b.*,
+           ${E1S_MODULES_SUBQUERY},
            GROUP_CONCAT(DISTINCT d.dimm_sn ORDER BY d.id SEPARATOR ',') as dimm_sns,
            GROUP_CONCAT(DISTINCT bma.benic_mac ORDER BY bma.id SEPARATOR ',') as benic_macs,
            GROUP_CONCAT(DISTINCT CONCAT(bf.failure_mode, ':', bf.failure_category) SEPARATOR ',') as failures
@@ -6133,6 +6206,7 @@ app.get('/api/builds/:chassisSN/complete', (req, res) => {
     build.benicMacs = build.benic_macs ? build.benic_macs.split(',') : [];
     delete build.benic_macs;
 
+    parseE1sModules(build);
     // Parse failures
     const failures = {
       failureModes: [],
@@ -6229,15 +6303,21 @@ app.post('/api/extract-firmware-versions', async (req, res) => {
  */
 app.patch('/api/builds/:chassisSN/bkc', (req, res) => {
   const { chassisSN } = req.params;
-  const { biosVersion, scmFpgaVersion, hpmFpgaVersion, bmcVersion, pldmVersion, cpldVersion, cpuPinPhoto } = req.body;
+  const { biosVersion, scmFpgaVersion, hpmFpgaVersion, bmcVersion, pldmVersion, cpldVersion, lbbCpldVersion, rbbCpldVersion, cpuPinPhoto } = req.body;
+
+  // LBB/RBB CPLD (MI430x) are only written when a value is sent, so other projects never touch these columns
+  const bkcFields = ['bios_version = ?', 'scm_fpga_version = ?', 'hpm_fpga_version = ?', 'bmc_version = ?', 'pldm_version = ?', 'cpld_version = ?'];
+  const bkcValues = [biosVersion, scmFpgaVersion, hpmFpgaVersion, bmcVersion, pldmVersion || null, cpldVersion || null];
+  if (lbbCpldVersion) { bkcFields.push('lbb_cpld_version = ?'); bkcValues.push(lbbCpldVersion); }
+  if (rbbCpldVersion) { bkcFields.push('rbb_cpld_version = ?'); bkcValues.push(rbbCpldVersion); }
 
   const query = `
     UPDATE builds
-    SET bios_version = ?, scm_fpga_version = ?, hpm_fpga_version = ?, bmc_version = ?, pldm_version = ?, cpld_version = ?
+    SET ${bkcFields.join(', ')}
     WHERE chassis_sn = ?
   `;
 
-  db.query(query, [biosVersion, scmFpgaVersion, hpmFpgaVersion, bmcVersion, pldmVersion || null, cpldVersion || null, chassisSN], (err, results) => {
+  db.query(query, [...bkcValues, chassisSN], (err, results) => {
     if (err) {
       console.error('Error updating BKC details:', err);
       return res.status(500).json({ error: 'Database error' });
@@ -6776,6 +6856,12 @@ app.patch('/api/builds/:chassisSN/rework', async (req, res) => {
       }
     }
 
+    // Replace E1.S modules (MI430x)
+    if (Array.isArray(systemInfo.e1sModules)) {
+      await replaceE1sModules(connection, chassisSN, systemInfo.e1sModules);
+      await connection.execute('UPDATE builds SET e1s_qty = ? WHERE chassis_sn = ?', [normalizeE1sModules(systemInfo.e1sModules).length || null, chassisSN]);
+    }
+
     // Insert new build failures from rework
     if (qualityDetails && qualityDetails.failureModes && qualityDetails.failureModes.length > 0) {
       for (let i = 0; i < qualityDetails.failureModes.length; i++) {
@@ -6989,6 +7075,8 @@ SELECT
   b.cpld_version,
   b.amc_sn,
   b.pldm_version,
+  b.lbb_cpld_version,
+  b.rbb_cpld_version,
   b.problem_description,
   b.bmc_mac,
   b.po,

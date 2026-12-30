@@ -445,9 +445,9 @@ const getAllUsers = async () => {
 
 const CATEGORY_LABELS = {
   cat1: 'Category 1',
-  cat2: 'Category 2',
-  cat3: 'Category 3',
-  cat4: 'Category 4 (System Admin)',
+  cat2: 'Department',
+  cat3: 'Smart Hand',
+  cat4: 'Admin',
   customer: 'Customer',
   waiver: 'Waiver'
 };
@@ -1243,39 +1243,27 @@ router.get('/admin/roles', apiAuth, requireRole(['cat4']), async (req, res) => {
     // Return the 4 categories with their permissions
     const categories = [
       {
-        id: 'cat1',
-        name: 'Category 1',
-        description: 'Dashboard, Search, CLF access',
-        permissions: ['dashboard', 'search', 'clf']
-      },
-      {
         id: 'cat2',
-        name: 'Category 2',
+        name: 'Department',
         description: 'Search, CLF, Start Build, Continue Build access',
         permissions: ['search', 'clf', 'start_build', 'continue_build']
       },
       {
         id: 'cat3',
-        name: 'Category 3',
+        name: 'Smart Hand',
         description: 'Dashboard, Search, CLF, Start Build, Continue Build, Allocation, Waiver Management access',
         permissions: ['dashboard', 'search', 'clf', 'start_build', 'continue_build', 'allocation', 'waiver_form']
       },
       {
         id: 'cat4',
-        name: 'Category 4 (System Admin)',
+        name: 'Admin',
         description: 'Full system access including User Management',
         permissions: ['dashboard', 'search', 'clf', 'start_build', 'continue_build', 'allocation', 'user_management']
       },
       {
-        id: 'customer',
-        name: 'Customer',
-        description: 'Customer portal access only',
-        permissions: ['customer_portal']
-      },
-      {
         id: 'waiver',
         name: 'Waiver',
-        description: 'Waiver Form access only',
+        description: 'Waiver Form view-only access',
         permissions: ['waiver_form']
       },
       {

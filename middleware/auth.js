@@ -341,7 +341,6 @@ const requireRole = (roles) => {
     const userCategory = user.category;
     const allowedRoles = Array.isArray(roles) ? roles : [roles];
 
-    console.log('user role2:', userRole);
 
     // Check if user has required role (can be category like 'cat4' or db role like 'admin')
     const hasRole = allowedRoles.some(role => 
@@ -407,7 +406,6 @@ const apiAuth = (req, res, next) => {
 // Helper function to check if user has specific permission
 const hasPermission = (user, permission) => {
 
-  console.log("user role2 in has permission:", user.role);
 
   if (!user) return false;
   

@@ -377,6 +377,10 @@ app.use('/api/offline', offlineUploadRoutes);
 const gpuBuildsRoutes = require('./routes/gpuBuilds');
 app.use('/api', gpuBuildsRoutes);
 
+// Chatbot LLM (proposes edits only; never writes). Needs LLM_GATEWAY_KEY in .env
+const chatRoutes = require('./routes/chat');
+app.use('/api/chat', chatRoutes);
+
 // ============================================================================
 // SYSTEM HEALTH ENDPOINT
 // ============================================================================
@@ -8350,7 +8354,6 @@ app.get('/api/escalation-failure-mode-trends', (req, res) => {
       monthlyData[month].sort((a, b) => b.count - a.count);
     });
 
-    console.log('Generated failure mode trends for months:', Object.keys(monthlyData));
     res.json(monthlyData);
   });
 });

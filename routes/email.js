@@ -2022,6 +2022,11 @@ router.post('/access-request', async (req, res) => {
   if (!/^[a-z0-9._%+-]+@amd\.com$/i.test(email) || email.length > 254) {
     return res.status(400).json({ error: 'Please enter a valid @amd.com email address.' });
   }
+  // Reject short aliases (e.g. epoh@amd.com): Okta signs users in with First.Last@amd.com,
+  // so an alias row would never match and would sit as a stale pending user
+  if (!/^[a-z0-9_%+-]+(\.[a-z0-9_%+-]+)+@amd\.com$/i.test(email)) {
+    return res.status(400).json({ error: 'Please use your full AMD email in the format First.Last@amd.com (not a short alias like jdoe@amd.com).' });
+  }
   if (!reason || reason.length > 1000) {
     return res.status(400).json({ error: 'Please enter a reason (max 1000 characters).' });
   }
